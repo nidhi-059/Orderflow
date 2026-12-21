@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OrderFlow</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Sans+Condensed:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#e9eeec;--card:#fff;--ink:#17302b;--line:#b9c7c2;--go:#0f6b55;--bad:#a82c2c;--on:#fff}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#101a18;--card:#1a2825;--ink:#e3eeea;--line:#3d524c;--go:#5cc7a8;--bad:#ff9a92;--on:#0b1a16}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "IBM Plex Sans",sans-serif}
+main{max-width:1000px;margin:auto;padding:1rem;display:grid;gap:2rem;grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
+@media (max-width:720px){main{grid-template-columns:minmax(0,1fr)}}
+h1,h2{font-family:"IBM Plex Sans Condensed",sans-serif;margin:.5rem 0}
+.row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;padding:.6rem 0;border-bottom:1px solid var(--line)}
+.row span:first-child{flex:1;min-width:10rem}
+input,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:4px;padding:.35rem .6rem}
+input[type=number]{width:6rem}
+button{cursor:pointer}
+button.main{background:var(--go);color:var(--on);border-color:var(--go);font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+.slip{background:var(--card);padding:1rem;border-top:6px solid var(--go);margin-bottom:1.5rem}
+#msg{grid-column:1/-1;min-height:1.5rem;margin:0;font-weight:600}
+#msg.bad{color:var(--bad)}
+form{display:flex;gap:.5rem;flex-wrap:wrap}
+</style>
+</head>
+<body>
+<main>
+  <p id="msg" role="status"></p>
+  <section>
+    <h1>OrderFlow</h1>
+    <h2>Products</h2>
+    <div id="products">Loading products…</div>
+    <h2 id="formTitle">Add a product</h2>
+    <form id="form">
+      <input name="name" placeholder="Name" aria-label="Name" maxlength="150" required>
+      <input name="price" type="number" min="0" step="0.01" placeholder="Price (₹)" aria-label="Price" required>
+      <input name="stock" type="number" min="0" step="1" placeholder="Stock" aria-label="Stock" required>
+      <button class="main">Save product</button>
+      <button type="reset">Clear</button>
+    </form>
+  </section>
+  <section>
+    <div class="slip">
+      <h2>Your order</h2>
+      <div id="cart"></div>
+      <button class="main" id="place" disabled>Place order</button>
+    </div>
+    <h2>Order history</h2>
+    <div id="orders"></div>
+  </section>
+</main>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const cart = new Map(); // productId -> quantity
+let products = [];
+let editing = null;
+
+// textContent (never innerHTML) stops product names from running as code
+const el = (tag, text, props = {}) => Object.assign(document.createElement(tag), { textContent: text, ...props });
+const row = (...children) => { const d = el('div', '', { className: 'row' }); d.append(...children); return d; };
+const money = (n) => '₹' + Number(n).toFixed(2);
+
+function say(text, bad = false) {
+  $('msg').textContent = text;
+  $('msg').className = bad ? 'bad' : '';
+}
+
+async function api(path, method = 'GET', body) {
+  const res = await fetch('/api' + path, {
+    method,
+    headers: body && { 'Content-Type': 'application/json' },
+    body: body && JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data;
+}
+
+function drawCart() {
+  let paise = 0; // whole numbers avoid rounding errors
+  const lines = [...cart].map(([id, qty]) => {
+    const p = products.find((x) => x.id === id);
+    paise += Math.round(p.price * 100) * qty;
+    const remove = el('button', 'Remove', { onclick: () => { cart.delete(id); drawCart(); } });
+    return row(el('span', `${p.name} × ${qty}`), remove);
+  });
+  $('cart').replaceChildren(...(lines.length ? [...lines, el('p', 'Total ' + money(paise / 100))] : [el('p', 'Add a product to start an order.')]));
+  $('place').disabled = !lines.length;
+}
+
+function drawProducts() {
+  $('products').replaceChildren(...products.map((p) => {
+    const qty = el('input', '', { type: 'number', min: 1, value: 1, ariaLabel: 'Quantity of ' + p.name });
+    const add = el('button', 'Add to order', { disabled: p.stock === 0, onclick: () => {
+      const n = Number(qty.value);
+      if (!Number.isInteger(n) || n < 1) return say('Enter a whole quantity of 1 or more.', true);
+      cart.set(p.id, (cart.get(p.id) ?? 0) + n); // the server makes the final stock check
+      say('');
+      drawCart();
+    } });
+    const edit = el('button', 'Edit', { onclick: () => {
+      editing = p.id;
+      for (const key of ['name', 'price', 'stock']) $('form').elements[key].value = p[key];
+      $('formTitle').textContent = 'Edit ' + p.name;
+      $('form').scrollIntoView();
+    } });
+    return row(el('span', `${p.name}, ${money(p.price)}, ${p.stock} in stock`), qty, add, edit);
+  }));
+  if (!products.length) $('products').textContent = 'No products yet. Add one below.';
+}
+
+async function load() {
+  const [list, orders] = await Promise.all([api('/products'), api('/orders')]);
+  products = list;
+  drawProducts();
+  drawCart();
+  $('orders').replaceChildren(...orders.map((o) => {
+    const details = el('div', '');
+    const view = el('button', 'View items', { onclick: async () => {
+      try {
+        const full = await api('/orders/' + o.id);
+        details.replaceChildren(...full.items.map((i) => el('p', `${i.name} × ${i.quantity} at ${money(i.price)}`)));
+      } catch (e) { say(e.message, true); }
+    } });
+    const box = el('div', '');
+    box.append(row(el('span', `Order ${o.id}, ${money(o.total_amount)}, ${new Date(o.created_at).toLocaleString()}`), view), details);
+    return box;
+  }));
+  if (!orders.length) $('orders').textContent = 'No orders yet.';
+}
+
+const refresh = () => load().catch((e) => say('Could not load data: ' + e.message, true));
+
+$('place').onclick = async () => {
+  $('place').disabled = true; // prevents a double click placing two orders
+  try {
+    const items = [...cart].map(([productId, quantity]) => ({ productId, quantity }));
+    const order = await api('/orders', 'POST', { items });
+    cart.clear();
+    say(`Order ${order.id} placed.`);
+  } catch (e) {
+    say('Order not placed: ' + e.message, true);
+  }
+  await refresh();
+  drawCart();
+};
+
+$('form').onsubmit = async (event) => {
+  event.preventDefault();
+  const f = $('form').elements;
+  const body = { name: f.name.value, price: f.price.value, stock: Number(f.stock.value) };
+  try {
+    await api(editing ? '/products/' + editing : '/products', editing ? 'PUT' : 'POST', body);
+    $('form').reset();
+    say('Product saved.');
+    await refresh();
+  } catch (e) { say(e.message, true); }
+};
+
+$('form').onreset = () => { editing = null; $('formTitle').textContent = 'Add a product'; };
+
+refresh();
+</script>
+</body>
+</html>
